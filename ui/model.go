@@ -108,7 +108,10 @@ func NewModel(initialPath string) Model {
 	for _, p := range gCfg.RecentProjects {
 		projItems = append(projItems, projectItem{path: p})
 	}
-	pl := list.New(projItems, list.NewDefaultDelegate(), 0, 0)
+	delegate := list.NewDefaultDelegate()
+	delegate.ShowDescription = false
+
+	pl := list.New(projItems, delegate, 0, 0)
 	pl.Title = "Recent Projects"
 	pl.SetShowHelp(false)
 
@@ -118,16 +121,13 @@ func NewModel(initialPath string) Model {
 	pi.Focus()
 
 	// Initialize the file list empty
-	l := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
+	l := list.New([]list.Item{}, delegate, 0, 0)
 	l.Title = "VHDL Modules"
 	l.SetShowHelp(false)
 
-	al := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
+	al := list.New([]list.Item{}, delegate, 0, 0)
 	al.Title = "All Files (Flat) - 'm' Set Top | 't' Toggle Role | 'esc'/'b'/'a' Back"
 	al.SetShowHelp(false)
-
-	delegate := list.NewDefaultDelegate()
-	delegate.ShowDescription = false
 
 	afp := list.New([]list.Item{}, delegate, 0, 0)
 	addDir, _ := os.Getwd()
@@ -649,6 +649,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.KeyMsg:
+		if m.FileList.FilterState() == list.Filtering {
+			break
+		}
 		if m.ConfirmingDelete {
 			switch msg.String() {
 			case "y", "Y":
@@ -790,6 +793,44 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.ActiveBottom = BottomTabProblems
 				}
 			}
+		}
+	case logStreamMsg:
+		m.LogBuffer += msg.line + "\n"
+		m.LogView.SetContent(m.LogBuffer)
+		m.LogView.GotoBottom()
+		if msg.next != nil {
+			cmds = append(cmds, msg.next)
+		}
+	case taskFinishedMsg:
+		m.IsCompiling = false
+		if !msg.success {
+			m.LogBuffer += fmt.Sprintf("\n%s failed.\n", msg.task)
+		} else {
+			m.LogBuffer += fmt.Sprintf("\n%s completed successfully.\n", msg.task)
+			if msg.task == "sim" {
+				vcdPath := filepath.Join("build", "result.vcd")
+				stateFile := filepath.Join("waves", msg.module+".surf.ron")
+				var args []string
+				args = append(args, vcdPath)
+				if _, err := os.Stat(stateFile); err == nil {
+					args = append(args, "-s", stateFile)
+				}
+				c := exec.Command("surfer", args...)
+				if err := c.Start(); err != nil {
+					m.LogBuffer += "Error starting surfer: " + err.Error() + "\n"
+				} else {
+					m.LogBuffer += "Surfer started in background.\n"
+				}
+			} else if msg.task == "circuit" {
+				m.LogBuffer += "\nCircuit generated in build/ folder.\n"
+			}
+		}
+		m.LogView.SetContent(m.LogBuffer)
+		m.LogView.GotoBottom()
+	case editorFinishedMsg:
+		if msg.err != nil {
+			m.LogBuffer += "Error: " + msg.err.Error() + "\n"
+			m.LogView.SetContent(m.LogBuffer)
 		}
 	}
 
