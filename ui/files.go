@@ -296,3 +296,62 @@ func readFileContent(path string) string {
 	}
 	return string(content)
 }
+
+// browserItem represents a file or directory in the file browser.
+type browserItem struct {
+	name  string
+	path  string
+	isDir bool
+}
+
+func (i browserItem) Title() string {
+	if i.isDir {
+		return "📁 " + i.name
+	}
+	return "📄 " + i.name
+}
+
+func (i browserItem) Description() string {
+	return i.path
+}
+
+func (i browserItem) FilterValue() string {
+	return i.name
+}
+
+// getBrowserItems returns the contents of a directory as list items.
+// If allowedExts is not empty, only directories and files matching the extensions are included.
+func getBrowserItems(dir string, allowedExts []string) []list.Item {
+	var items []list.Item
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return items
+	}
+
+	for _, entry := range entries {
+		isHidden := strings.HasPrefix(entry.Name(), ".")
+		if isHidden {
+			continue
+		}
+
+		if !entry.IsDir() && len(allowedExts) > 0 {
+			allowed := false
+			for _, ext := range allowedExts {
+				if strings.HasSuffix(entry.Name(), ext) {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				continue
+			}
+		}
+
+		items = append(items, browserItem{
+			name:  entry.Name(),
+			path:  filepath.Join(dir, entry.Name()),
+			isDir: entry.IsDir(),
+		})
+	}
+	return items
+}

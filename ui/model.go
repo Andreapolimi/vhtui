@@ -7,12 +7,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/charmbracelet/bubbles/filepicker"
 	"github.com/charmbracelet/bubbles/list"
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 )
+
+type editorFinishedMsg struct{ err error }
 
 // Pane identifies which section of the app currently has focus.
 type Pane int
@@ -48,41 +49,9 @@ const (
 	StateAddFile
 )
 
-type searchResultsMsg struct {
-	results []string
-}
 
-func runFzfFilterCmd(query, dir, kind string) tea.Cmd {
-	return func() tea.Msg {
-		cmdStr := fmt.Sprintf("find %s -type %s 2>/dev/null | fzf -f '%s'", dir, kind, query)
-		out, _ := exec.Command("sh", "-c", cmdStr).Output()
-		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		var res []string
-		for _, l := range lines {
-			if l != "" {
-				res = append(res, l)
-			}
-		}
-		return searchResultsMsg{results: res}
-	}
-}
 
-type searchItem struct {
-	path  string
-	isDir bool
-}
 
-func (i searchItem) Title() string { return filepath.Base(i.path) }
-func (i searchItem) Description() string {
-	if i.isDir { return "Directory: " + i.path }
-	return "File: " + i.path
-}
-func (i searchItem) FilterValue() string { return filepath.Base(i.path) }
-
-// editorFinishedMsg is sent when the external editor closes.
-type editorFinishedMsg struct {
-	err error
-}
 
 // Config is defined in config.go
 
@@ -90,8 +59,10 @@ type editorFinishedMsg struct {
 type Model struct {
 	State        AppState
 	ProjectList  list.Model
-	FilePicker   filepicker.Model
+	FilePicker   list.Model
 	ActiveMenu   string // "recent" or "browser"
+	BrowserDir   string
+	AddBrowserDir string
 	ProjectInput textinput.Model
 	ExpandedNodes map[string]bool
 	ShowHelp      bool
@@ -99,7 +70,7 @@ type Model struct {
 	// UI Components
 	FileList     list.Model
 	AllFilesList list.Model
-	AddFilePicker filepicker.Model
+	AddFilePicker list.Model
 	LogView      viewport.Model
 	FileView   viewport.Model
 	DepsView   viewport.Model
@@ -118,11 +89,6 @@ type Model struct {
 	ConfirmingDelete bool
 	CreatingFile   bool
 	NewFileInput   textinput.Model
-
-	SearchInput          textinput.Model
-	IsSearching          bool
-	ShowingSearchResults bool
-	SearchResults        list.Model
 
 	CreatingNewItem bool
 	NewItemInput    textinput.Model
@@ -160,13 +126,14 @@ func NewModel(initialPath string) Model {
 	al.Title = "All Files (Flat) - 'm' Set Top | 't' Toggle Role | 'esc'/'b'/'a' Back"
 	al.SetShowHelp(false)
 
-	afp := filepicker.New()
-	afp.AllowedTypes = []string{".vhd"}
-	afp.CurrentDirectory, _ = os.Getwd()
+	delegate := list.NewDefaultDelegate()
+	delegate.ShowDescription = false
 
-	si := textinput.New()
-	si.Placeholder = "Search query..."
-	si.Width = 30
+	afp := list.New([]list.Item{}, delegate, 0, 0)
+	addDir, _ := os.Getwd()
+	afp.Title = "Add File: " + addDir
+	afp.SetShowHelp(false)
+	afp.SetItems(getBrowserItems(addDir, []string{".vhd"}))
 
 	ni := textinput.New()
 	ni.Placeholder = "New name..."
@@ -175,10 +142,6 @@ func NewModel(initialPath string) Model {
 	ri := textinput.New()
 	ri.Placeholder = "Rename to..."
 	ri.Width = 30
-
-	sr := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
-	sr.Title = "Search Results (Enter:Select | Left:Go to Parent | Right:Enter Dir | Esc:Cancel)"
-	sr.SetShowHelp(false)
 
 	// Initialize viewports
 	lv := viewport.New(0, 0)
@@ -190,11 +153,11 @@ func NewModel(initialPath string) Model {
 	ti.CharLimit = 156
 	ti.Width = 30
 
-	fp := filepicker.New()
-	fp.DirAllowed = true
-	fp.FileAllowed = false
-	fp.ShowHidden = true
-	fp.CurrentDirectory, _ = os.Getwd()
+	fp := list.New([]list.Item{}, delegate, 0, 0)
+	fpDir, _ := os.Getwd()
+	fp.Title = "Browser: " + fpDir
+	fp.SetShowHelp(false)
+	fp.SetItems(getBrowserItems(fpDir, []string{}))
 
 	// Initial empty content handled in State change
 
@@ -203,14 +166,14 @@ func NewModel(initialPath string) Model {
 		ProjectList:  pl,
 		FilePicker:   fp,
 		ActiveMenu:   "recent",
+		BrowserDir:   fpDir,
+		AddBrowserDir: addDir,
 		ProjectInput: pi,
 		FileList:     l,
 		AllFilesList: al,
 		AddFilePicker: afp,
-		SearchInput:  si,
 		NewItemInput: ni,
 		RenameInput:  ri,
-		SearchResults: sr,
 		LogView:      lv,
 		FileView:    fv,
 		DepsView:    dv,
@@ -239,7 +202,7 @@ func NewModel(initialPath string) Model {
 // Init initializes the Bubble Tea application.
 func (m Model) Init() tea.Cmd {
 	if m.State == StateProjectMenu {
-		return m.FilePicker.Init()
+		return nil
 	}
 	if i, ok := m.FileList.SelectedItem().(fileItem); ok {
 		return lintFileCmd(i.path)
@@ -261,7 +224,6 @@ func openProject(targetPath string, m Model) (Model, tea.Cmd) {
 		}
 	}
 	m.State = StateMainApp
-	m.ShowingSearchResults = false
 	return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
 }
 
@@ -273,8 +235,57 @@ func addFileToProject(sourcePath string, m Model) (Model, tea.Cmd) {
 	}
 	m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
 	m.State = StateMainApp
-	m.ShowingSearchResults = false
 	return m, nil
+}
+
+func (m Model) handleResize(width, height int) Model {
+	m.Width = width
+	m.Height = height
+
+	// Project Menu Sizes
+	m.ProjectList.SetSize(m.Width-6, (m.Height-8)/2)
+	m.FilePicker.SetSize(m.Width-6, (m.Height-8)/2)
+
+	// Add File Sizes
+	m.AddFilePicker.SetSize(m.Width-4, m.Height-4)
+
+	// All Files Sizes
+	m.AllFilesList.SetSize(m.Width-8, m.Height-4)
+
+	// Main App Sizes
+	availableHeight := m.Height - 1
+	if availableHeight < 10 {
+		availableHeight = 10
+	}
+	
+	sidebarWidth := m.Width / 3
+	mainWidth := m.Width - sidebarWidth
+	
+	var mainHeight, bottomHeight int
+	if m.MaximizeBottom {
+		mainHeight = 0
+		bottomHeight = availableHeight
+	} else {
+		mainHeight = availableHeight * 2 / 3
+		bottomHeight = availableHeight - mainHeight
+	}
+	
+	// Sidebar list dimensions
+	m.FileList.SetSize(sidebarWidth-2, availableHeight-2)
+	
+	// Viewport dimensions
+	m.LogView.Width = mainWidth - 2
+	m.LogView.Height = bottomHeight - 4
+	
+	if mainHeight > 4 {
+		m.FileView.Width = mainWidth - 2
+		m.FileView.Height = mainHeight - 4
+		
+		m.DepsView.Width = mainWidth - 2
+		m.DepsView.Height = mainHeight - 4
+	}
+
+	return m
 }
 
 // Update handles messages and returns an updated model and a command to execute.
@@ -284,33 +295,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds []tea.Cmd
 	)
 	
-	if m.IsSearching {
-		switch msg := msg.(type) {
-		case tea.KeyMsg:
-			if msg.String() == "esc" {
-				m.IsSearching = false
-				m.SearchInput.Blur()
-				return m, nil
-			}
-			if msg.String() == "enter" {
-				m.IsSearching = false
-				m.SearchInput.Blur()
-				query := m.SearchInput.Value()
-				var kind, dir string
-				if m.State == StateProjectMenu {
-					kind = "d"
-					dir = m.FilePicker.CurrentDirectory
-				} else {
-					kind = "f"
-					dir = m.AddFilePicker.CurrentDirectory
-				}
-				return m, runFzfFilterCmd(query, dir, kind)
-			}
-		}
-		var cmd tea.Cmd
-		m.SearchInput, cmd = m.SearchInput.Update(msg)
-		return m, cmd
+	if wsm, ok := msg.(tea.WindowSizeMsg); ok {
+		m = m.handleResize(wsm.Width, wsm.Height)
 	}
+
 
 	if m.CreatingNewItem {
 		switch msg := msg.(type) {
@@ -326,12 +314,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				name := m.NewItemInput.Value()
 				if name != "" {
 					if m.State == StateProjectMenu {
-						target := filepath.Join(m.FilePicker.CurrentDirectory, name)
+						target := filepath.Join(m.BrowserDir, name)
 						os.MkdirAll(target, 0755)
-						return openProject(target, m)
-					} else if m.State == StateAddFile {
+						os.Chdir(target)
+						AddRecentProject(target)
+					} else {
+						target := filepath.Join(m.AddBrowserDir, name)
 						if !strings.HasSuffix(name, ".vhd") { name += ".vhd" }
-						target := filepath.Join(m.AddFilePicker.CurrentDirectory, name)
 						os.WriteFile(target, []byte("library IEEE;\nuse IEEE.STD_LOGIC_1164.ALL;\n\n"), 0644)
 						return addFileToProject(target, m)
 					}
@@ -393,65 +382,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	if m.ShowingSearchResults {
-		switch msg := msg.(type) {
-		case tea.WindowSizeMsg:
-			m.Width = msg.Width
-			m.Height = msg.Height
-			m.SearchResults.SetSize(m.Width-4, m.Height-6)
-			return m, nil
-		case tea.KeyMsg:
-			switch msg.String() {
-			case "esc":
-				m.ShowingSearchResults = false
-				return m, nil
-			case "enter":
-				if i, ok := m.SearchResults.SelectedItem().(searchItem); ok {
-					if m.State == StateProjectMenu {
-						return openProject(i.path, m)
-					} else {
-						return addFileToProject(i.path, m)
-					}
-				}
-			case "left":
-				if i, ok := m.SearchResults.SelectedItem().(searchItem); ok {
-					parent := filepath.Dir(i.path)
-					if m.State == StateProjectMenu {
-						m.FilePicker.CurrentDirectory = parent
-					} else {
-						m.AddFilePicker.CurrentDirectory = parent
-					}
-					m.ShowingSearchResults = false
-					return m, nil
-				}
-			case "right":
-				if i, ok := m.SearchResults.SelectedItem().(searchItem); ok {
-					if info, err := os.Stat(i.path); err == nil && info.IsDir() {
-						if m.State == StateProjectMenu {
-							m.FilePicker.CurrentDirectory = i.path
-						} else {
-							m.AddFilePicker.CurrentDirectory = i.path
-						}
-						m.ShowingSearchResults = false
-						return m, nil
-					}
-				}
-			}
-		}
-		var cmd tea.Cmd
-		m.SearchResults, cmd = m.SearchResults.Update(msg)
-		return m, cmd
-	}
-
 	if m.State == StateProjectMenu {
 		switch msg := msg.(type) {
-		case tea.WindowSizeMsg:
-			m.Width = msg.Width
-			m.Height = msg.Height
-			m.ProjectList.SetSize(m.Width-6, (m.Height-8)/2)
-			m.FilePicker.Height = (m.Height-8)/2
-			return m, m.FilePicker.Init()
 		case tea.KeyMsg:
+			if m.ActiveMenu == "browser" && m.FilePicker.FilterState() == list.Filtering {
+				break
+			}
 			switch msg.String() {
 			case "tab":
 				if m.ActiveMenu == "recent" {
@@ -460,11 +396,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.ActiveMenu = "recent"
 				}
 				return m, nil
-			case "/":
-				m.IsSearching = true
-				m.SearchInput.SetValue("")
-				m.SearchInput.Focus()
-				return m, textinput.Blink
 			case "n":
 				m.CreatingNewItem = true
 				m.NewItemInput.SetValue("")
@@ -486,35 +417,60 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					
 					items := getVHDLFilesTree(".", cfg, m.ExpandedNodes)
 					m.FileList.SetItems(items)
-					if len(items) > 0 {
-						if fi, ok := items[0].(fileItem); ok {
-							m.FileView.SetContent(readFileContent(fi.path))
-							m.DepsView.SetContent(analyzeDependencies(fi.path))
-							cmds = append(cmds, lintFileCmd(fi.path))
-						}
-					}
 					
 					m.State = StateMainApp
-					return m, tea.Batch(append(cmds, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} })...)
+					return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
 				}
 			}
 		}
-		
+
 		var cmd tea.Cmd
 		var cmds []tea.Cmd
-		
-		if _, isKey := msg.(tea.KeyMsg); !isKey {
-			m.FilePicker, cmd = m.FilePicker.Update(msg)
-			cmds = append(cmds, cmd)
-			m.ProjectList, cmd = m.ProjectList.Update(msg)
+		if m.CreatingNewItem {
+			m.NewItemInput, cmd = m.NewItemInput.Update(msg)
+			if key, ok := msg.(tea.KeyMsg); ok {
+				if key.String() == "enter" {
+					name := m.NewItemInput.Value()
+					if name != "" {
+						target := filepath.Join(m.BrowserDir, name)
+						os.MkdirAll(target, 0755)
+						os.Chdir(target)
+						AddRecentProject(target)
+						
+						cfg, _ := InitEnvironment()
+						m.Config = cfg
+						
+						m.State = StateMainApp
+						return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
+					}
+				} else if key.String() == "esc" {
+					m.CreatingNewItem = false
+				}
+			}
 			cmds = append(cmds, cmd)
 			return m, tea.Batch(cmds...)
 		}
 
 		if m.ActiveMenu == "browser" {
 			m.FilePicker, cmd = m.FilePicker.Update(msg)
-			if didSelect, path := m.FilePicker.DidSelectFile(msg); didSelect {
-				return openProject(path, m)
+			if key, ok := msg.(tea.KeyMsg); ok && m.FilePicker.FilterState() != list.Filtering {
+				if key.String() == "enter" || key.String() == "right" {
+					if i, ok := m.FilePicker.SelectedItem().(browserItem); ok {
+						if i.isDir {
+							m.BrowserDir = i.path
+							m.FilePicker.Title = "Browser: " + m.BrowserDir
+							m.FilePicker.SetItems(getBrowserItems(m.BrowserDir, []string{}))
+							m.FilePicker.ResetFilter()
+						} else {
+							return openProject(filepath.Dir(i.path), m)
+						}
+					}
+				} else if key.String() == "left" || key.String() == "backspace" || key.String() == "esc" {
+					m.BrowserDir = filepath.Dir(m.BrowserDir)
+					m.FilePicker.Title = "Browser: " + m.BrowserDir
+					m.FilePicker.SetItems(getBrowserItems(m.BrowserDir, []string{}))
+					m.FilePicker.ResetFilter()
+				}
 			}
 			return m, cmd
 		} else {
@@ -525,11 +481,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if m.State == StateAllFiles {
 		switch msg := msg.(type) {
-		case tea.WindowSizeMsg:
-			m.Width = msg.Width
-			m.Height = msg.Height
-			m.AllFilesList.SetSize(m.Width-8, m.Height-4)
-			return m, nil
 		case tea.KeyMsg:
 			if m.AllFilesList.FilterState() == list.Filtering {
 				break
@@ -630,21 +581,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	if m.State == StateAddFile {
 		switch msg := msg.(type) {
-		case tea.WindowSizeMsg:
-			m.Width = msg.Width
-			m.Height = msg.Height
-			m.AddFilePicker.Height = m.Height - 4
-			return m, m.AddFilePicker.Init()
 		case tea.KeyMsg:
+			if m.AddFilePicker.FilterState() == list.Filtering {
+				break
+			}
 			switch msg.String() {
 			case "esc", "q", "ctrl+c":
 				m.State = StateMainApp
 				return m, nil
-			case "/":
-				m.IsSearching = true
-				m.SearchInput.SetValue("")
-				m.SearchInput.Focus()
-				return m, textinput.Blink
 			case "n":
 				m.CreatingNewItem = true
 				m.NewItemInput.SetValue("")
@@ -652,93 +596,74 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, textinput.Blink
 			}
 		}
+
 		var cmd tea.Cmd
+		if m.CreatingNewItem {
+			m.NewItemInput, cmd = m.NewItemInput.Update(msg)
+			if key, ok := msg.(tea.KeyMsg); ok {
+				if key.String() == "enter" {
+					name := m.NewItemInput.Value()
+					if name != "" {
+						if !strings.HasSuffix(name, ".vhd") {
+							name += ".vhd"
+						}
+						target := filepath.Join(m.AddBrowserDir, name)
+						os.WriteFile(target, []byte(fmt.Sprintf("-- VHDL Module: %s\n", name)), 0644)
+						m.Config.Files[name] = "source"
+						SaveConfig(m.Config)
+						
+						m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
+						m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
+						m.State = StateMainApp
+						return m, nil
+					}
+				} else if key.String() == "esc" {
+					m.CreatingNewItem = false
+				}
+			}
+			return m, cmd
+		}
+
 		m.AddFilePicker, cmd = m.AddFilePicker.Update(msg)
-		if didSelect, path := m.AddFilePicker.DidSelectFile(msg); didSelect {
-			return addFileToProject(path, m)
+		if key, ok := msg.(tea.KeyMsg); ok && m.AddFilePicker.FilterState() != list.Filtering {
+			if key.String() == "enter" || key.String() == "right" {
+				if i, ok := m.AddFilePicker.SelectedItem().(browserItem); ok {
+					if i.isDir {
+						m.AddBrowserDir = i.path
+						m.AddFilePicker.Title = "Add File: " + m.AddBrowserDir
+						m.AddFilePicker.SetItems(getBrowserItems(m.AddBrowserDir, []string{".vhd"}))
+						m.AddFilePicker.ResetFilter()
+					} else {
+						return addFileToProject(i.path, m)
+					}
+				}
+			} else if key.String() == "left" || key.String() == "backspace" {
+				m.AddBrowserDir = filepath.Dir(m.AddBrowserDir)
+				m.AddFilePicker.Title = "Add File: " + m.AddBrowserDir
+				m.AddFilePicker.SetItems(getBrowserItems(m.AddBrowserDir, []string{".vhd"}))
+				m.AddFilePicker.ResetFilter()
+			}
 		}
 		return m, cmd
 	}
 
 	switch msg := msg.(type) {
-	case searchResultsMsg:
-		var items []list.Item
-		for _, r := range msg.results {
-			info, err := os.Stat(r)
-			if err != nil { continue }
-			items = append(items, searchItem{path: r, isDir: info.IsDir()})
-		}
-		m.SearchResults.SetItems(items)
-		m.ShowingSearchResults = true
-		return m, nil
-		
-	case tea.WindowSizeMsg:
-		m.Width = msg.Width
-		m.Height = msg.Height
-		
-		// Recalculate dimensions for components
-		availableHeight := m.Height - 1
-		if availableHeight < 10 {
-			availableHeight = 10
-		}
-		
-		sidebarWidth := m.Width / 3
-		mainWidth := m.Width - sidebarWidth
-		
-		var mainHeight, bottomHeight int
-		if m.MaximizeBottom {
-			mainHeight = 0
-			bottomHeight = availableHeight
-		} else {
-			mainHeight = availableHeight * 2 / 3
-			bottomHeight = availableHeight - mainHeight
-		}
-		
-		// Sidebar list dimensions
-		m.FileList.SetSize(sidebarWidth-2, availableHeight-2)
-		
-		// Viewport dimensions
-		m.LogView.Width = mainWidth - 2
-		m.LogView.Height = bottomHeight - 4
-		
-		if mainHeight > 4 {
-			m.FileView.Width = mainWidth - 2
-			m.FileView.Height = mainHeight - 4
-			
-			m.DepsView.Width = mainWidth - 2
-			m.DepsView.Height = mainHeight - 4
-		}
-
-	case lintFinishedMsg:
-		m.LinterErrors = msg.errors
-
-	case editorFinishedMsg:
-		if i, ok := m.FileList.SelectedItem().(fileItem); ok {
-			m.FileView.SetContent(readFileContent(i.path))
-			m.DepsView.SetContent(analyzeDependencies(i.path))
-			cmds = append(cmds, lintFileCmd(i.path))
-		}
-
-	case logStreamMsg:
-		if m.LogBuffer != "" {
-			m.LogBuffer += "\n"
-		}
-		m.LogBuffer += msg.line
-		m.LogView.SetContent(m.LogBuffer)
-		m.LogView.GotoBottom()
-		if msg.next != nil {
-			cmds = append(cmds, msg.next)
-		}
-
-	case taskFinishedMsg:
-		m.IsCompiling = false
-		if msg.success && msg.task == "sim" {
-			cmds = append(cmds, launchSurfer(msg.module))
-		}
-
 	case tea.KeyMsg:
-		if m.IsCompiling && msg.String() != "ctrl+c" && msg.String() != "q" {
-			// Ignore other inputs while compiling
+		if m.ConfirmingDelete {
+			switch msg.String() {
+			case "y", "Y":
+				if i, ok := m.FileList.SelectedItem().(fileItem); ok {
+					os.Remove(i.path)
+					delete(m.Config.Files, i.title)
+					SaveConfig(m.Config)
+					m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
+					m.ConfirmingDelete = false
+					return m, nil
+				}
+			case "n", "N", "esc":
+				m.ConfirmingDelete = false
+				return m, nil
+			}
 			return m, nil
 		}
 
@@ -747,7 +672,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "b":
 			m.State = StateProjectMenu
-			return m, m.FilePicker.Init()
+			return m, nil
 		case "a":
 			m.State = StateAllFiles
 			m.AllFilesList.SetSize(m.Width-8, m.Height-4)
@@ -772,10 +697,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
 		case "n":
 			if !m.IsCompiling {
+				if m.ActiveMenu == "browser" {
+					m.AddBrowserDir, _ = os.Getwd()
+					m.AddFilePicker.Title = "Add File: " + m.AddBrowserDir
+					m.AddFilePicker.SetItems(getBrowserItems(m.AddBrowserDir, []string{".vhd"}))
+					m.AddFilePicker.SetSize(m.Width-4, m.Height-4)
+				}
 				m.State = StateAddFile
-				m.AddFilePicker.CurrentDirectory, _ = os.Getwd()
-				m.AddFilePicker.Height = m.Height - 4
-				return m, m.AddFilePicker.Init()
 			}
 		case "t":
 			if i, ok := m.FileList.SelectedItem().(fileItem); ok {
