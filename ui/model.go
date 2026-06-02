@@ -393,7 +393,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.Height = msg.Height
 			m.ProjectList.SetSize(m.Width-6, (m.Height-8)/2)
 			m.FilePicker.Height = (m.Height-8)/2
-			return m, nil
+			return m, m.FilePicker.Init()
 		case tea.KeyMsg:
 			switch msg.String() {
 			case "tab":
@@ -444,30 +444,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		
 		var cmd tea.Cmd
+		var cmds []tea.Cmd
+		
+		if _, isKey := msg.(tea.KeyMsg); !isKey {
+			m.FilePicker, cmd = m.FilePicker.Update(msg)
+			cmds = append(cmds, cmd)
+			m.ProjectList, cmd = m.ProjectList.Update(msg)
+			cmds = append(cmds, cmd)
+			return m, tea.Batch(cmds...)
+		}
+
 		if m.ActiveMenu == "browser" {
 			m.FilePicker, cmd = m.FilePicker.Update(msg)
 			if didSelect, path := m.FilePicker.DidSelectFile(msg); didSelect {
-				os.Chdir(path)
-				AddRecentProject(path)
-				
-				cfg, _ := InitEnvironment()
-				m.Config = cfg
-				items := getVHDLFilesTree(".", cfg, m.ExpandedNodes)
-				m.FileList.SetItems(items)
-				if len(items) > 0 {
-					if fi, ok := items[0].(fileItem); ok {
-						m.FileView.SetContent(readFileContent(fi.path))
-						m.DepsView.SetContent(analyzeDependencies(fi.path))
-						cmds = append(cmds, lintFileCmd(fi.path))
-					}
-				}
-				m.State = StateMainApp
-				return m, tea.Batch(append(cmds, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} })...)
+				return openProject(path, m)
 			}
+			return m, cmd
 		} else {
 			m.ProjectList, cmd = m.ProjectList.Update(msg)
+			return m, cmd
 		}
-		return m, cmd
 	}
 
 	if m.State == StateAllFiles {
@@ -562,7 +558,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.Width = msg.Width
 			m.Height = msg.Height
 			m.AddFilePicker.Height = m.Height - 4
-			return m, nil
+			return m, m.AddFilePicker.Init()
 		case tea.KeyMsg:
 			switch msg.String() {
 			case "esc", "q", "ctrl+c":
@@ -675,7 +671,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		case "b":
 			m.State = StateProjectMenu
-			return m, nil
+			return m, m.FilePicker.Init()
 		case "a":
 			m.State = StateAllFiles
 			m.AllFilesList.SetSize(m.Width-8, m.Height-4)
