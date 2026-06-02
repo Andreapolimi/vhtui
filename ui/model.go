@@ -583,12 +583,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.AddFilePicker, cmd = m.AddFilePicker.Update(msg)
 		if didSelect, path := m.AddFilePicker.DidSelectFile(msg); didSelect {
-			targetName := filepath.Base(path)
-			input, _ := os.ReadFile(path)
-			os.WriteFile(targetName, input, 0644)
-			m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
-			m.State = StateMainApp
-			return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
+			return addFileToProject(path, m)
 		}
 		return m, cmd
 	}
@@ -717,6 +712,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !m.IsCompiling {
 				m.State = StateAddFile
 				m.AddFilePicker.CurrentDirectory, _ = os.Getwd()
+				m.AddFilePicker.Height = m.Height - 4
 				return m, m.AddFilePicker.Init()
 			}
 		case "t":
