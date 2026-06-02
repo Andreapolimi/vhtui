@@ -107,12 +107,24 @@ func startStream(scanner *bufio.Scanner, moduleName string, taskType string) tea
 	}
 }
 
+// getWaveformCommand constructs the surfer command, injecting a session file if it exists
+func getWaveformCommand(moduleName string) *exec.Cmd {
+	wavesDir := "waves"
+	os.MkdirAll(wavesDir, 0755)
+
+	sessionFile := filepath.Join(wavesDir, fmt.Sprintf("%s.surf.ron", moduleName))
+	vcdFile := filepath.Join("build", "result.vcd")
+
+	if _, err := os.Stat(sessionFile); err == nil {
+		return exec.Command("surfer", "--state-file", sessionFile, vcdFile)
+	}
+	return exec.Command("surfer", vcdFile)
+}
+
 // launchSurfer conditionally launches surfer based on save file existence.
 func launchSurfer(module string) tea.Cmd {
 	return func() tea.Msg {
-		vcdFile := filepath.Join("build", "result.vcd")
-		
-		cmd := exec.Command("surfer", vcdFile)
+		cmd := getWaveformCommand(module)
 		
 		// Detach from the TUI process so it continues running in background
 		if err := cmd.Start(); err != nil {
