@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +45,34 @@ const (
 	StateProjectMenu AppState = iota
 	StateMainApp
 	StateAllFiles
+	StateAddFile
 )
+
+type fzfResultMsg struct {
+	action  string
+	result  string
+	baseDir string
+}
+
+func runFzfCmd(action, prompt, sourceCmd, baseDir string) tea.Cmd {
+	tmpFile := filepath.Join(os.TempDir(), "vhtui_fzf_out")
+	cmdStr := fmt.Sprintf("%s | fzf --prompt='%s ' --print-query --bind 'enter:print-query+accept' > %s", sourceCmd, prompt, tmpFile)
+	c := exec.Command("sh", "-c", cmdStr)
+	return tea.ExecProcess(c, func(err error) tea.Msg {
+		out, _ := os.ReadFile(tmpFile)
+		os.Remove(tmpFile)
+		
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		var result string
+		if len(lines) == 2 && lines[1] != "" {
+			result = lines[1]
+		} else if len(lines) > 0 && lines[0] != "" {
+			result = lines[0]
+		}
+		
+		return fzfResultMsg{action: action, result: result, baseDir: baseDir}
+	})
+}
 
 // editorFinishedMsg is sent when the external editor closes.
 type editorFinishedMsg struct {
@@ -66,6 +94,7 @@ type Model struct {
 	// UI Components
 	FileList     list.Model
 	AllFilesList list.Model
+	AddFilePicker filepicker.Model
 	LogView      viewport.Model
 	FileView   viewport.Model
 	DepsView   viewport.Model
@@ -81,6 +110,7 @@ type Model struct {
 	IsCompiling  bool
 	LogBuffer    string
 	MaximizeBottom bool
+	ConfirmingDelete bool
 	CreatingFile   bool
 	NewFileInput   textinput.Model
 
@@ -114,6 +144,10 @@ func NewModel(initialPath string) Model {
 	al.Title = "All Files (Flat) - 'm' Set Top | 't' Toggle Role | 'esc'/'b'/'a' Back"
 	al.SetShowHelp(false)
 
+	afp := filepicker.New()
+	afp.AllowedTypes = []string{".vhd"}
+	afp.CurrentDirectory, _ = os.Getwd()
+
 	// Initialize viewports
 	lv := viewport.New(0, 0)
 	fv := viewport.New(0, 0)
@@ -140,6 +174,7 @@ func NewModel(initialPath string) Model {
 		ProjectInput: pi,
 		FileList:     l,
 		AllFilesList: al,
+		AddFilePicker: afp,
 		LogView:      lv,
 		FileView:    fv,
 		DepsView:    dv,
@@ -192,16 +227,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.FilePicker.Height = (m.Height-8)/2
 			return m, nil
 		case tea.KeyMsg:
-			if msg.String() == "ctrl+c" || msg.String() == "q" {
-				return m, tea.Quit
-			}
-			if msg.String() == "tab" {
+			switch msg.String() {
+			case "tab":
 				if m.ActiveMenu == "recent" {
 					m.ActiveMenu = "browser"
 				} else {
 					m.ActiveMenu = "recent"
 				}
 				return m, nil
+			case "/":
+				return m, runFzfCmd("open_project", "Search or Create Project> ", fmt.Sprintf("find %s -maxdepth 3 -type d 2>/dev/null", m.FilePicker.CurrentDirectory), m.FilePicker.CurrentDirectory)
+			case "ctrl+c", "q":
+				return m, tea.Quit
 			}
 
 			if m.ActiveMenu == "recent" && msg.String() == "enter" {
@@ -265,11 +302,49 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.AllFilesList.SetSize(m.Width-8, m.Height-4)
 			return m, nil
 		case tea.KeyMsg:
+			if m.AllFilesList.FilterState() == list.Filtering {
+				break
+			}
+			
+			if m.ConfirmingDelete {
+				switch msg.String() {
+				case "y", "Y":
+					if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+						os.Remove(i.path)
+						delete(m.Config.Files, i.title)
+						SaveConfig(m.Config)
+						m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
+						if fi, ok2 := m.AllFilesList.SelectedItem().(fileItem); ok2 {
+							m.FileView.SetContent(readFileContent(fi.path))
+						} else {
+							m.FileView.SetContent("")
+						}
+					}
+					m.ConfirmingDelete = false
+				case "n", "N", "esc":
+					m.ConfirmingDelete = false
+				}
+				return m, nil
+			}
+
 			switch msg.String() {
 			case "esc", "a", "q", "ctrl+c", "b":
 				m.State = StateMainApp
 				m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
 				return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
+			case "e":
+				if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+					editor := os.Getenv("EDITOR")
+					if editor == "" { editor = "nvim" }
+					c := exec.Command(editor, i.path)
+					return m, tea.ExecProcess(c, func(err error) tea.Msg {
+						return editorFinishedMsg{err}
+					})
+				}
+			case "d":
+				if _, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+					m.ConfirmingDelete = true
+				}
 			case "t":
 				if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
 					switch i.role {
@@ -295,45 +370,95 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.AllFilesList, cmd = m.AllFilesList.Update(msg)
+		
+		if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+			m.FileView.SetContent(readFileContent(i.path))
+		} else {
+			m.FileView.SetContent("")
+		}
+		
 		return m, cmd
 	}
 
-	if m.CreatingFile {
+	if m.State == StateAddFile {
 		switch msg := msg.(type) {
+		case tea.WindowSizeMsg:
+			m.Width = msg.Width
+			m.Height = msg.Height
+			m.AddFilePicker.Height = m.Height - 4
+			return m, nil
 		case tea.KeyMsg:
 			switch msg.String() {
-			case "esc":
-				m.CreatingFile = false
-				m.NewFileInput.Blur()
+			case "esc", "q", "ctrl+c":
+				m.State = StateMainApp
 				return m, nil
-			case "enter":
-				filename := m.NewFileInput.Value()
-				if filename != "" {
-					if !strings.HasSuffix(filename, ".vhd") {
-						filename += ".vhd"
-					}
-					os.WriteFile(filename, []byte("library IEEE;\nuse IEEE.STD_LOGIC_1164.ALL;\n\n"), 0644)
-					items := getVHDLFilesTree(".", m.Config, m.ExpandedNodes)
-					m.FileList.SetItems(items)
-					m.CreatingFile = false
-					m.NewFileInput.Blur()
-					
-					editor := os.Getenv("EDITOR")
-					if editor == "" { editor = "nvim" }
-					c := exec.Command(editor, filename)
-					return m, tea.ExecProcess(c, func(err error) tea.Msg {
-						return editorFinishedMsg{err}
-					})
-				}
+			case "/":
+				return m, runFzfCmd("add_file", "Search or Create File> ", fmt.Sprintf("find %s -type f -name '*.vhd' 2>/dev/null", m.AddFilePicker.CurrentDirectory), m.AddFilePicker.CurrentDirectory)
 			}
 		}
-		
 		var cmd tea.Cmd
-		m.NewFileInput, cmd = m.NewFileInput.Update(msg)
+		m.AddFilePicker, cmd = m.AddFilePicker.Update(msg)
+		if didSelect, path := m.AddFilePicker.DidSelectFile(msg); didSelect {
+			targetName := filepath.Base(path)
+			input, _ := os.ReadFile(path)
+			os.WriteFile(targetName, input, 0644)
+			m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
+			m.State = StateMainApp
+			return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
+		}
 		return m, cmd
 	}
 
 	switch msg := msg.(type) {
+	case fzfResultMsg:
+		if msg.result == "" { return m, nil }
+		
+		switch msg.action {
+		case "open_project":
+			targetPath := msg.result
+			if !filepath.IsAbs(targetPath) {
+				targetPath = filepath.Join(msg.baseDir, msg.result)
+			}
+			if _, err := os.Stat(targetPath); os.IsNotExist(err) {
+				os.MkdirAll(targetPath, 0755)
+			}
+			os.Chdir(targetPath)
+			AddRecentProject(targetPath)
+			cfg, _ := InitEnvironment()
+			m.Config = cfg
+			items := getVHDLFilesTree(".", cfg, m.ExpandedNodes)
+			m.FileList.SetItems(items)
+			if len(items) > 0 {
+				if fi, ok := items[0].(fileItem); ok {
+					m.FileView.SetContent(readFileContent(fi.path))
+					m.DepsView.SetContent(analyzeDependencies(fi.path))
+				}
+			}
+			m.State = StateMainApp
+			return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
+			
+		case "add_file":
+			targetName := filepath.Base(msg.result)
+			if !strings.HasSuffix(targetName, ".vhd") {
+				targetName += ".vhd"
+			}
+			
+			sourcePath := msg.result
+			if !filepath.IsAbs(sourcePath) {
+				sourcePath = filepath.Join(msg.baseDir, msg.result)
+			}
+			
+			if _, err := os.Stat(sourcePath); err == nil {
+				input, _ := os.ReadFile(sourcePath)
+				os.WriteFile(targetName, input, 0644)
+			} else {
+				os.WriteFile(targetName, []byte("library IEEE;\nuse IEEE.STD_LOGIC_1164.ALL;\n\n"), 0644)
+			}
+			m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
+			m.State = StateMainApp
+			return m, nil
+		}
+
 	case tea.WindowSizeMsg:
 		m.Width = msg.Width
 		m.Height = msg.Height
@@ -394,7 +519,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case taskFinishedMsg:
 		m.IsCompiling = false
-		if msg.success {
+		if msg.success && msg.task == "sim" {
 			cmds = append(cmds, launchSurfer(msg.module))
 		}
 
@@ -413,7 +538,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "a":
 			m.State = StateAllFiles
 			m.AllFilesList.SetSize(m.Width-8, m.Height-4)
-			m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
+			items := getFlatVHDLFiles(".", m.Config)
+			m.AllFilesList.SetItems(items)
+			if len(items) > 0 {
+				if fi, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+					m.FileView.SetContent(readFileContent(fi.path))
+				}
+			}
 			return m, nil
 		case "?":
 			m.ShowHelp = !m.ShowHelp
@@ -438,10 +569,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
 		case "n":
 			if !m.IsCompiling {
-				m.CreatingFile = true
-				m.NewFileInput.Focus()
-				m.NewFileInput.SetValue("")
-				return m, textinput.Blink
+				m.State = StateAddFile
+				m.AddFilePicker.CurrentDirectory, _ = os.Getwd()
+				return m, m.AddFilePicker.Init()
 			}
 		case "t":
 			if i, ok := m.FileList.SelectedItem().(fileItem); ok {

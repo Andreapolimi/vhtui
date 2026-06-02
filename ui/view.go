@@ -15,6 +15,7 @@ func (m Model) View() string {
 
 	if m.State == StateProjectMenu {
 		header := lipgloss.NewStyle().Bold(true).Foreground(PrimaryColor).MarginBottom(1).Render("VHTUI - Select or Create Project (TAB to switch)")
+		helpText := lipgloss.NewStyle().Foreground(SubtextColor).Padding(1, 1).Render("↑/↓:nav | enter:select | /:search/create (fzf) | tab:switch panel | q:quit")
 		
 		recentStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(BorderColor)
 		browserStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(BorderColor)
@@ -32,17 +33,34 @@ func (m Model) View() string {
 			header,
 			recentView,
 			browserView,
+			helpText,
 		)
 		return AppStyle.Copy().Padding(1, 1).Render(content)
 	}
 
 	if m.State == StateAllFiles {
-		content := lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(PrimaryColor).
-			Padding(0, 1).
-			Render(m.AllFilesList.View())
-		return AppStyle.Copy().Padding(2, 4).Render(content)
+		listStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(PrimaryColor).Width(m.Width/3 - 2).Height(m.Height - 4)
+		previewStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(BorderColor).Width(m.Width*2/3 - 2).Height(m.Height - 4)
+
+		content := lipgloss.JoinHorizontal(lipgloss.Top,
+			listStyle.Render(m.AllFilesList.View()),
+			previewStyle.Render(m.FileView.View()),
+		)
+		
+		var helpText string
+		if m.ConfirmingDelete {
+			helpText = lipgloss.NewStyle().Foreground(ErrorColor).Bold(true).Padding(0, 1).Render("Are you sure you want to permanently delete this file? (y/n)")
+		} else {
+			helpText = lipgloss.NewStyle().Foreground(SubtextColor).Padding(0, 1).Render("↑/↓:nav | e:edit | m:set top | t:toggle role | d:delete | a/esc/b:back")
+		}
+		
+		return AppStyle.Copy().Padding(1, 1).Render(lipgloss.JoinVertical(lipgloss.Left, content, helpText))
+	}
+	
+	if m.State == StateAddFile {
+		header := lipgloss.NewStyle().Bold(true).Foreground(PrimaryColor).MarginBottom(1).Render("VHTUI - Select File to Add or press / to use fzf")
+		content := lipgloss.JoinVertical(lipgloss.Left, header, m.AddFilePicker.View())
+		return AppStyle.Copy().Padding(1, 1).Render(content)
 	}
 
 	legendLines := 1
