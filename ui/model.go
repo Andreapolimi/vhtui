@@ -453,7 +453,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if m.ActiveMenu == "browser" {
 			if key, ok := msg.(tea.KeyMsg); ok && m.FilePicker.FilterState() != list.Filtering {
-				if key.String() == "enter" || key.String() == "right" {
+				if key.String() == "right" {
 					if i, ok := m.FilePicker.SelectedItem().(browserItem); ok {
 						if i.isDir {
 							m.BrowserDir = i.path
@@ -461,8 +461,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.FilePicker.SetItems(getBrowserItems(m.BrowserDir, []string{}))
 							m.FilePicker.ResetFilter()
 							m.FilePicker.ResetSelected()
-						} else {
-							return openProject(filepath.Dir(i.path), m)
+						}
+					}
+					return m, nil
+				} else if key.String() == "enter" {
+					if i, ok := m.FilePicker.SelectedItem().(browserItem); ok {
+						if i.isDir {
+							return openProject(i.path, m)
 						}
 					}
 					return m, nil
