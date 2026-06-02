@@ -13,6 +13,24 @@ func (m Model) View() string {
 		return "Initializing..."
 	}
 
+	if m.IsSearching {
+		header := lipgloss.NewStyle().Bold(true).Foreground(PrimaryColor).MarginBottom(1).Render("VHTUI - Search using fzf")
+		helpText := lipgloss.NewStyle().Foreground(SubtextColor).Padding(1, 1).Render("enter:search | esc:cancel")
+		content := lipgloss.JoinVertical(lipgloss.Left, header, m.SearchInput.View(), helpText)
+		return AppStyle.Copy().Padding(1, 1).Render(content)
+	}
+
+	if m.CreatingNewItem {
+		header := lipgloss.NewStyle().Bold(true).Foreground(PrimaryColor).MarginBottom(1).Render("VHTUI - Create New Item (relative to current path)")
+		helpText := lipgloss.NewStyle().Foreground(SubtextColor).Padding(1, 1).Render("enter:create | esc:cancel")
+		content := lipgloss.JoinVertical(lipgloss.Left, header, m.NewItemInput.View(), helpText)
+		return AppStyle.Copy().Padding(1, 1).Render(content)
+	}
+
+	if m.ShowingSearchResults {
+		return AppStyle.Copy().Padding(1, 1).Render(m.SearchResults.View())
+	}
+
 	if m.State == StateProjectMenu {
 		header := lipgloss.NewStyle().Bold(true).Foreground(PrimaryColor).MarginBottom(1).Render("VHTUI - Select or Create Project (TAB to switch)")
 		helpText := lipgloss.NewStyle().Foreground(SubtextColor).Padding(1, 1).Render("↑/↓:nav | enter:select | /:search/create (fzf) | tab:switch panel | q:quit")

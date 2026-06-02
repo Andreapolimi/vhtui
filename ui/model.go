@@ -48,31 +48,36 @@ const (
 	StateAddFile
 )
 
-type fzfResultMsg struct {
-	action  string
-	result  string
-	baseDir string
+type searchResultsMsg struct {
+	results []string
 }
 
-func runFzfCmd(action, prompt, sourceCmd, baseDir string) tea.Cmd {
-	tmpFile := filepath.Join(os.TempDir(), "vhtui_fzf_out")
-	cmdStr := fmt.Sprintf("%s | fzf --prompt='%s ' --print-query --bind 'enter:print-query+accept' > %s", sourceCmd, prompt, tmpFile)
-	c := exec.Command("sh", "-c", cmdStr)
-	return tea.ExecProcess(c, func(err error) tea.Msg {
-		out, _ := os.ReadFile(tmpFile)
-		os.Remove(tmpFile)
-		
+func runFzfFilterCmd(query, dir, kind string) tea.Cmd {
+	return func() tea.Msg {
+		cmdStr := fmt.Sprintf("find %s -type %s 2>/dev/null | fzf -f '%s'", dir, kind, query)
+		out, _ := exec.Command("sh", "-c", cmdStr).Output()
 		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
-		var result string
-		if len(lines) == 2 && lines[1] != "" {
-			result = lines[1]
-		} else if len(lines) > 0 && lines[0] != "" {
-			result = lines[0]
+		var res []string
+		for _, l := range lines {
+			if l != "" {
+				res = append(res, l)
+			}
 		}
-		
-		return fzfResultMsg{action: action, result: result, baseDir: baseDir}
-	})
+		return searchResultsMsg{results: res}
+	}
 }
+
+type searchItem struct {
+	path  string
+	isDir bool
+}
+
+func (i searchItem) Title() string { return filepath.Base(i.path) }
+func (i searchItem) Description() string {
+	if i.isDir { return "Directory: " + i.path }
+	return "File: " + i.path
+}
+func (i searchItem) FilterValue() string { return filepath.Base(i.path) }
 
 // editorFinishedMsg is sent when the external editor closes.
 type editorFinishedMsg struct {
@@ -114,6 +119,14 @@ type Model struct {
 	CreatingFile   bool
 	NewFileInput   textinput.Model
 
+	SearchInput          textinput.Model
+	IsSearching          bool
+	ShowingSearchResults bool
+	SearchResults        list.Model
+
+	CreatingNewItem bool
+	NewItemInput    textinput.Model
+
 	// Window dimensions
 	Width  int
 	Height int
@@ -148,6 +161,18 @@ func NewModel(initialPath string) Model {
 	afp.AllowedTypes = []string{".vhd"}
 	afp.CurrentDirectory, _ = os.Getwd()
 
+	si := textinput.New()
+	si.Placeholder = "Search query..."
+	si.Width = 30
+
+	ni := textinput.New()
+	ni.Placeholder = "New name..."
+	ni.Width = 30
+
+	sr := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
+	sr.Title = "Search Results (Enter:Select | Left:Go to Parent | Right:Enter Dir | Esc:Cancel)"
+	sr.SetShowHelp(false)
+
 	// Initialize viewports
 	lv := viewport.New(0, 0)
 	fv := viewport.New(0, 0)
@@ -175,6 +200,9 @@ func NewModel(initialPath string) Model {
 		FileList:     l,
 		AllFilesList: al,
 		AddFilePicker: afp,
+		SearchInput:  si,
+		NewItemInput: ni,
+		SearchResults: sr,
 		LogView:      lv,
 		FileView:    fv,
 		DepsView:    dv,
@@ -211,12 +239,152 @@ func (m Model) Init() tea.Cmd {
 	return nil
 }
 
-// Update handles messages and updates the model.
+func openProject(targetPath string, m Model) (Model, tea.Cmd) {
+	os.Chdir(targetPath)
+	AddRecentProject(targetPath)
+	cfg, _ := InitEnvironment()
+	m.Config = cfg
+	items := getVHDLFilesTree(".", cfg, m.ExpandedNodes)
+	m.FileList.SetItems(items)
+	if len(items) > 0 {
+		if fi, ok := items[0].(fileItem); ok {
+			m.FileView.SetContent(readFileContent(fi.path))
+			m.DepsView.SetContent(analyzeDependencies(fi.path))
+		}
+	}
+	m.State = StateMainApp
+	m.ShowingSearchResults = false
+	return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
+}
+
+func addFileToProject(sourcePath string, m Model) (Model, tea.Cmd) {
+	targetName := filepath.Base(sourcePath)
+	if _, err := os.Stat(targetName); os.IsNotExist(err) || sourcePath != targetName {
+		input, _ := os.ReadFile(sourcePath)
+		os.WriteFile(targetName, input, 0644)
+	}
+	m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
+	m.State = StateMainApp
+	m.ShowingSearchResults = false
+	return m, nil
+}
+
+// Update handles messages and returns an updated model and a command to execute.
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var (
 		cmd  tea.Cmd
 		cmds []tea.Cmd
 	)
+	
+	if m.IsSearching {
+		switch msg := msg.(type) {
+		case tea.KeyMsg:
+			if msg.String() == "esc" {
+				m.IsSearching = false
+				m.SearchInput.Blur()
+				return m, nil
+			}
+			if msg.String() == "enter" {
+				m.IsSearching = false
+				m.SearchInput.Blur()
+				query := m.SearchInput.Value()
+				var kind, dir string
+				if m.State == StateProjectMenu {
+					kind = "d"
+					dir = m.FilePicker.CurrentDirectory
+				} else {
+					kind = "f"
+					dir = m.AddFilePicker.CurrentDirectory
+				}
+				return m, runFzfFilterCmd(query, dir, kind)
+			}
+		}
+		var cmd tea.Cmd
+		m.SearchInput, cmd = m.SearchInput.Update(msg)
+		return m, cmd
+	}
+
+	if m.CreatingNewItem {
+		switch msg := msg.(type) {
+		case tea.KeyMsg:
+			if msg.String() == "esc" {
+				m.CreatingNewItem = false
+				m.NewItemInput.Blur()
+				return m, nil
+			}
+			if msg.String() == "enter" {
+				m.CreatingNewItem = false
+				m.NewItemInput.Blur()
+				name := m.NewItemInput.Value()
+				if name != "" {
+					if m.State == StateProjectMenu {
+						target := filepath.Join(m.FilePicker.CurrentDirectory, name)
+						os.MkdirAll(target, 0755)
+						return openProject(target, m)
+					} else if m.State == StateAddFile {
+						if !strings.HasSuffix(name, ".vhd") { name += ".vhd" }
+						target := filepath.Join(m.AddFilePicker.CurrentDirectory, name)
+						os.WriteFile(target, []byte("library IEEE;\nuse IEEE.STD_LOGIC_1164.ALL;\n\n"), 0644)
+						return addFileToProject(target, m)
+					}
+				}
+				return m, nil
+			}
+		}
+		var cmd tea.Cmd
+		m.NewItemInput, cmd = m.NewItemInput.Update(msg)
+		return m, cmd
+	}
+
+	if m.ShowingSearchResults {
+		switch msg := msg.(type) {
+		case tea.WindowSizeMsg:
+			m.Width = msg.Width
+			m.Height = msg.Height
+			m.SearchResults.SetSize(m.Width-4, m.Height-6)
+			return m, nil
+		case tea.KeyMsg:
+			switch msg.String() {
+			case "esc":
+				m.ShowingSearchResults = false
+				return m, nil
+			case "enter":
+				if i, ok := m.SearchResults.SelectedItem().(searchItem); ok {
+					if m.State == StateProjectMenu {
+						return openProject(i.path, m)
+					} else {
+						return addFileToProject(i.path, m)
+					}
+				}
+			case "left":
+				if i, ok := m.SearchResults.SelectedItem().(searchItem); ok {
+					parent := filepath.Dir(i.path)
+					if m.State == StateProjectMenu {
+						m.FilePicker.CurrentDirectory = parent
+					} else {
+						m.AddFilePicker.CurrentDirectory = parent
+					}
+					m.ShowingSearchResults = false
+					return m, nil
+				}
+			case "right":
+				if i, ok := m.SearchResults.SelectedItem().(searchItem); ok {
+					if info, err := os.Stat(i.path); err == nil && info.IsDir() {
+						if m.State == StateProjectMenu {
+							m.FilePicker.CurrentDirectory = i.path
+						} else {
+							m.AddFilePicker.CurrentDirectory = i.path
+						}
+						m.ShowingSearchResults = false
+						return m, nil
+					}
+				}
+			}
+		}
+		var cmd tea.Cmd
+		m.SearchResults, cmd = m.SearchResults.Update(msg)
+		return m, cmd
+	}
 
 	if m.State == StateProjectMenu {
 		switch msg := msg.(type) {
@@ -236,7 +404,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				return m, nil
 			case "/":
-				return m, runFzfCmd("open_project", "Search or Create Project> ", fmt.Sprintf("find %s -maxdepth 3 -type d 2>/dev/null", m.FilePicker.CurrentDirectory), m.FilePicker.CurrentDirectory)
+				m.IsSearching = true
+				m.SearchInput.SetValue("")
+				m.SearchInput.Focus()
+				return m, textinput.Blink
+			case "n":
+				m.CreatingNewItem = true
+				m.NewItemInput.SetValue("")
+				m.NewItemInput.Focus()
+				return m, textinput.Blink
 			case "ctrl+c", "q":
 				return m, tea.Quit
 			}
@@ -393,7 +569,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.State = StateMainApp
 				return m, nil
 			case "/":
-				return m, runFzfCmd("add_file", "Search or Create File> ", fmt.Sprintf("find %s -type f -name '*.vhd' 2>/dev/null", m.AddFilePicker.CurrentDirectory), m.AddFilePicker.CurrentDirectory)
+				m.IsSearching = true
+				m.SearchInput.SetValue("")
+				m.SearchInput.Focus()
+				return m, textinput.Blink
+			case "n":
+				m.CreatingNewItem = true
+				m.NewItemInput.SetValue("")
+				m.NewItemInput.Focus()
+				return m, textinput.Blink
 			}
 		}
 		var cmd tea.Cmd
@@ -410,55 +594,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 
 	switch msg := msg.(type) {
-	case fzfResultMsg:
-		if msg.result == "" { return m, nil }
-		
-		switch msg.action {
-		case "open_project":
-			targetPath := msg.result
-			if !filepath.IsAbs(targetPath) {
-				targetPath = filepath.Join(msg.baseDir, msg.result)
-			}
-			if _, err := os.Stat(targetPath); os.IsNotExist(err) {
-				os.MkdirAll(targetPath, 0755)
-			}
-			os.Chdir(targetPath)
-			AddRecentProject(targetPath)
-			cfg, _ := InitEnvironment()
-			m.Config = cfg
-			items := getVHDLFilesTree(".", cfg, m.ExpandedNodes)
-			m.FileList.SetItems(items)
-			if len(items) > 0 {
-				if fi, ok := items[0].(fileItem); ok {
-					m.FileView.SetContent(readFileContent(fi.path))
-					m.DepsView.SetContent(analyzeDependencies(fi.path))
-				}
-			}
-			m.State = StateMainApp
-			return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
-			
-		case "add_file":
-			targetName := filepath.Base(msg.result)
-			if !strings.HasSuffix(targetName, ".vhd") {
-				targetName += ".vhd"
-			}
-			
-			sourcePath := msg.result
-			if !filepath.IsAbs(sourcePath) {
-				sourcePath = filepath.Join(msg.baseDir, msg.result)
-			}
-			
-			if _, err := os.Stat(sourcePath); err == nil {
-				input, _ := os.ReadFile(sourcePath)
-				os.WriteFile(targetName, input, 0644)
-			} else {
-				os.WriteFile(targetName, []byte("library IEEE;\nuse IEEE.STD_LOGIC_1164.ALL;\n\n"), 0644)
-			}
-			m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
-			m.State = StateMainApp
-			return m, nil
+	case searchResultsMsg:
+		var items []list.Item
+		for _, r := range msg.results {
+			info, err := os.Stat(r)
+			if err != nil { continue }
+			items = append(items, searchItem{path: r, isDir: info.IsDir()})
 		}
-
+		m.SearchResults.SetItems(items)
+		m.ShowingSearchResults = true
+		return m, nil
+		
 	case tea.WindowSizeMsg:
 		m.Width = msg.Width
 		m.Height = msg.Height
