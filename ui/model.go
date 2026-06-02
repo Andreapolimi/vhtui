@@ -582,16 +582,25 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			case "t":
 				if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
-					switch i.role {
-					case "source":
-						m.Config.Files[i.title] = "testbench"
-					case "testbench":
-						m.Config.Files[i.title] = "package"
-					case "package":
-						m.Config.Files[i.title] = "disabled"
-					case "disabled":
-						m.Config.Files[i.title] = "source"
-					}
+					m.Config.Files[i.title] = "testbench"
+					SaveConfig(m.Config)
+					m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
+				}
+			case "s":
+				if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+					m.Config.Files[i.title] = "source"
+					SaveConfig(m.Config)
+					m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
+				}
+			case "p":
+				if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+					m.Config.Files[i.title] = "package"
+					SaveConfig(m.Config)
+					m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
+				}
+			case "-":
+				if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+					m.Config.Files[i.title] = "disabled"
 					SaveConfig(m.Config)
 					m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
 				}
@@ -753,19 +762,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "?":
 			m.ShowHelp = !m.ShowHelp
 			return m, nil
-		case "right":
+		case " ":
 			if i, ok := m.FileList.SelectedItem().(fileItem); ok && i.hasChildren {
-				m.ExpandedNodes[i.path] = true
-				m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
-			}
-		case "left":
-			if i, ok := m.FileList.SelectedItem().(fileItem); ok && i.hasChildren {
-				m.ExpandedNodes[i.path] = false
-				m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
-			}
-		case "enter":
-			if i, ok := m.FileList.SelectedItem().(fileItem); ok && i.hasChildren {
-				m.ExpandedNodes[i.path] = !m.ExpandedNodes[i.path]
+				m.ExpandedNodes[i.id] = !m.ExpandedNodes[i.id]
 				m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
 			}
 		case "f":

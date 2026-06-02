@@ -71,7 +71,7 @@ func (m Model) View() string {
 		} else if m.RenamingFile {
 			helpText = lipgloss.NewStyle().Foreground(PrimaryColor).Bold(true).Padding(0, 1).Render("Rename to: " + m.RenameInput.View() + " (esc to cancel)")
 		} else {
-			helpText = lipgloss.NewStyle().Foreground(SubtextColor).Padding(0, 1).Render("↑/↓:nav | e:edit | m:set top | t:toggle role | d:delete | r:rename | a/esc/b:back")
+			helpText = lipgloss.NewStyle().Foreground(SubtextColor).Padding(0, 1).Render("↑/↓:nav | e:edit | m:set top | t/s/p/-:role | d:delete | r:rename | a/esc/b:back")
 		}
 		
 		return AppStyle.Copy().Padding(1, 1).Render(lipgloss.JoinVertical(lipgloss.Left, content, helpText))
@@ -174,10 +174,10 @@ func (m Model) View() string {
 		helpText = lipgloss.NewStyle().Foreground(PrimaryColor).Padding(0, 1).Render(
 			"HELP MENU (? to close)\n" +
 			"------------------------\n" +
-			"↑/↓: Navigate        | Enter/Right: Expand/Collapse\n" +
+			"↑/↓: Navigate        | Space: Expand/Collapse\n" +
 			"tab: Switch Pane     | 1/2: Switch Top Tabs\n" +
 			"e: Edit file (nvim)  | n: Create new file\n" +
-			"t: Toggle file role  | m: Set as Top Module\n" +
+			"t/s/p/-: Set role    | m: Set as Top Module\n" +
 			"s: Run Simulation    | c: Generate Circuit\n" +
 			"f: Maximize Logs     | l/p: Switch Log/Problems\n" +
 			"b: Project Menu      | a: All Files | q: Quit",
@@ -185,7 +185,7 @@ func (m Model) View() string {
 	} else if m.CreatingFile {
 		helpText = lipgloss.NewStyle().Foreground(PrimaryColor).Padding(0, 1).Render("Enter new filename: " + m.NewFileInput.View() + " (esc to cancel)")
 	} else {
-		helpText = lipgloss.NewStyle().Foreground(SubtextColor).Padding(0, 1).Render("↑/↓:nav | enter:expand | tab:pane | a:all files | b:project | ?:help | q:quit")
+		helpText = lipgloss.NewStyle().Foreground(SubtextColor).Padding(0, 1).Render("↑/↓:nav | space:expand | tab:pane | a:all files | b:project | ?:help | q:quit")
 	}
 
 	return AppStyle.Render(lipgloss.JoinVertical(lipgloss.Left, layout, helpText))

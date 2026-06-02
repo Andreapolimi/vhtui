@@ -12,6 +12,7 @@ import (
 
 // fileItem represents a VHDL file in the list.
 type fileItem struct {
+	id          string
 	title       string
 	path        string
 	role        string
@@ -154,9 +155,11 @@ func getVHDLFilesTree(dir string, cfg Config, expanded map[string]bool) []list.I
 		}
 		
 		hasChildren := len(actualDeps) > 0
-		isExpanded := expanded[path]
+		treeID := strings.Join(append(pathStack, path), "->")
+		isExpanded := expanded[treeID]
 		
 		items = append(items, fileItem{
+			id:          treeID,
 			title:       filepath.Base(path),
 			path:        path,
 			role:        role,
