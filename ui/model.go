@@ -316,8 +316,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if m.State == StateProjectMenu {
 						target := filepath.Join(m.BrowserDir, name)
 						os.MkdirAll(target, 0755)
-						os.Chdir(target)
-						AddRecentProject(target)
+						return openProject(target, m)
 					} else {
 						target := filepath.Join(m.AddBrowserDir, name)
 						if !strings.HasSuffix(name, ".vhd") { name += ".vhd" }
@@ -425,32 +424,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		var cmd tea.Cmd
-		var cmds []tea.Cmd
-		if m.CreatingNewItem {
-			m.NewItemInput, cmd = m.NewItemInput.Update(msg)
-			if key, ok := msg.(tea.KeyMsg); ok {
-				if key.String() == "enter" {
-					name := m.NewItemInput.Value()
-					if name != "" {
-						target := filepath.Join(m.BrowserDir, name)
-						os.MkdirAll(target, 0755)
-						os.Chdir(target)
-						AddRecentProject(target)
-						
-						cfg, _ := InitEnvironment()
-						m.Config = cfg
-						
-						m.State = StateMainApp
-						return m, func() tea.Msg { return tea.WindowSizeMsg{Width: m.Width, Height: m.Height} }
-					}
-				} else if key.String() == "esc" {
-					m.CreatingNewItem = false
-				}
-			}
-			cmds = append(cmds, cmd)
-			return m, tea.Batch(cmds...)
-		}
-
 		if m.ActiveMenu == "browser" {
 			if key, ok := msg.(tea.KeyMsg); ok && m.FilePicker.FilterState() != list.Filtering {
 				if key.String() == "right" {
@@ -604,33 +577,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.NewItemInput.Focus()
 				return m, textinput.Blink
 			}
-		}
-
-		var cmd tea.Cmd
-		if m.CreatingNewItem {
-			m.NewItemInput, cmd = m.NewItemInput.Update(msg)
-			if key, ok := msg.(tea.KeyMsg); ok {
-				if key.String() == "enter" {
-					name := m.NewItemInput.Value()
-					if name != "" {
-						if !strings.HasSuffix(name, ".vhd") {
-							name += ".vhd"
-						}
-						target := filepath.Join(m.AddBrowserDir, name)
-						os.WriteFile(target, []byte(fmt.Sprintf("-- VHDL Module: %s\n", name)), 0644)
-						m.Config.Files[name] = "source"
-						SaveConfig(m.Config)
-						
-						m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
-						m.FileList.SetItems(getVHDLFilesTree(".", m.Config, m.ExpandedNodes))
-						m.State = StateMainApp
-						return m, nil
-					}
-				} else if key.String() == "esc" {
-					m.CreatingNewItem = false
-				}
-			}
-			return m, cmd
 		}
 
 		if key, ok := msg.(tea.KeyMsg); ok && m.AddFilePicker.FilterState() != list.Filtering {
