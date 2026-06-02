@@ -452,7 +452,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 		if m.ActiveMenu == "browser" {
-			m.FilePicker, cmd = m.FilePicker.Update(msg)
 			if key, ok := msg.(tea.KeyMsg); ok && m.FilePicker.FilterState() != list.Filtering {
 				if key.String() == "enter" || key.String() == "right" {
 					if i, ok := m.FilePicker.SelectedItem().(browserItem); ok {
@@ -461,17 +460,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 							m.FilePicker.Title = "Browser: " + m.BrowserDir
 							m.FilePicker.SetItems(getBrowserItems(m.BrowserDir, []string{}))
 							m.FilePicker.ResetFilter()
+							m.FilePicker.ResetSelected()
 						} else {
 							return openProject(filepath.Dir(i.path), m)
 						}
 					}
+					return m, nil
 				} else if key.String() == "left" || key.String() == "backspace" || key.String() == "esc" {
 					m.BrowserDir = filepath.Dir(m.BrowserDir)
 					m.FilePicker.Title = "Browser: " + m.BrowserDir
 					m.FilePicker.SetItems(getBrowserItems(m.BrowserDir, []string{}))
 					m.FilePicker.ResetFilter()
+					m.FilePicker.ResetSelected()
+					return m, nil
 				}
 			}
+			m.FilePicker, cmd = m.FilePicker.Update(msg)
 			return m, cmd
 		} else {
 			m.ProjectList, cmd = m.ProjectList.Update(msg)
@@ -624,7 +628,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 
-		m.AddFilePicker, cmd = m.AddFilePicker.Update(msg)
 		if key, ok := msg.(tea.KeyMsg); ok && m.AddFilePicker.FilterState() != list.Filtering {
 			if key.String() == "enter" || key.String() == "right" {
 				if i, ok := m.AddFilePicker.SelectedItem().(browserItem); ok {
@@ -633,17 +636,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 						m.AddFilePicker.Title = "Add File: " + m.AddBrowserDir
 						m.AddFilePicker.SetItems(getBrowserItems(m.AddBrowserDir, []string{".vhd"}))
 						m.AddFilePicker.ResetFilter()
+						m.AddFilePicker.ResetSelected()
 					} else {
 						return addFileToProject(i.path, m)
 					}
 				}
+				return m, nil
 			} else if key.String() == "left" || key.String() == "backspace" {
 				m.AddBrowserDir = filepath.Dir(m.AddBrowserDir)
 				m.AddFilePicker.Title = "Add File: " + m.AddBrowserDir
 				m.AddFilePicker.SetItems(getBrowserItems(m.AddBrowserDir, []string{".vhd"}))
 				m.AddFilePicker.ResetFilter()
+				m.AddFilePicker.ResetSelected()
+				return m, nil
 			}
 		}
+		m.AddFilePicker, cmd = m.AddFilePicker.Update(msg)
 		return m, cmd
 	}
 
