@@ -68,8 +68,10 @@ func (m Model) View() string {
 		var helpText string
 		if m.ConfirmingDelete {
 			helpText = lipgloss.NewStyle().Foreground(ErrorColor).Bold(true).Padding(0, 1).Render("Are you sure you want to permanently delete this file? (y/n)")
+		} else if m.RenamingFile {
+			helpText = lipgloss.NewStyle().Foreground(PrimaryColor).Bold(true).Padding(0, 1).Render("Rename to: " + m.RenameInput.View() + " (esc to cancel)")
 		} else {
-			helpText = lipgloss.NewStyle().Foreground(SubtextColor).Padding(0, 1).Render("↑/↓:nav | e:edit | m:set top | t:toggle role | d:delete | a/esc/b:back")
+			helpText = lipgloss.NewStyle().Foreground(SubtextColor).Padding(0, 1).Render("↑/↓:nav | e:edit | m:set top | t:toggle role | d:delete | r:rename | a/esc/b:back")
 		}
 		
 		return AppStyle.Copy().Padding(1, 1).Render(lipgloss.JoinVertical(lipgloss.Left, content, helpText))

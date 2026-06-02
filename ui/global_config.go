@@ -45,8 +45,8 @@ func AddRecentProject(path string) {
 	
 	// Prepend
 	cfg.RecentProjects = append([]string{abs}, updated...)
-	if len(cfg.RecentProjects) > 10 {
-		cfg.RecentProjects = cfg.RecentProjects[:10]
+	if len(cfg.RecentProjects) > 3 {
+		cfg.RecentProjects = cfg.RecentProjects[:3]
 	}
 	SaveGlobalConfig(cfg)
 }

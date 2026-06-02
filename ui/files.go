@@ -33,6 +33,7 @@ func (i projectItem) FilterValue() string { return i.path }
 func (i fileItem) roleChar() string {
 	switch i.role {
 	case "testbench": return "T"
+	case "package": return "P"
 	case "disabled": return "-"
 	default: return "S"
 	}
@@ -245,6 +246,13 @@ func getTreeFiles(dir string, cfg Config, topPath string) []string {
 		}
 	}
 	
+	// Force include all packages first
+	for _, p := range allPaths {
+		if cfg.Files[filepath.Base(p)] == "package" {
+			traverse(p)
+		}
+	}
+
 	traverse(topPath)
 	return files
 }

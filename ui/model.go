@@ -127,6 +127,9 @@ type Model struct {
 	CreatingNewItem bool
 	NewItemInput    textinput.Model
 
+	RenamingFile bool
+	RenameInput  textinput.Model
+
 	// Window dimensions
 	Width  int
 	Height int
@@ -169,6 +172,10 @@ func NewModel(initialPath string) Model {
 	ni.Placeholder = "New name..."
 	ni.Width = 30
 
+	ri := textinput.New()
+	ri.Placeholder = "Rename to..."
+	ri.Width = 30
+
 	sr := list.New([]list.Item{}, list.NewDefaultDelegate(), 0, 0)
 	sr.Title = "Search Results (Enter:Select | Left:Go to Parent | Right:Enter Dir | Esc:Cancel)"
 	sr.SetShowHelp(false)
@@ -195,13 +202,14 @@ func NewModel(initialPath string) Model {
 		State:        StateProjectMenu,
 		ProjectList:  pl,
 		FilePicker:   fp,
-		ActiveMenu:   "browser",
+		ActiveMenu:   "recent",
 		ProjectInput: pi,
 		FileList:     l,
 		AllFilesList: al,
 		AddFilePicker: afp,
 		SearchInput:  si,
 		NewItemInput: ni,
+		RenameInput:  ri,
 		SearchResults: sr,
 		LogView:      lv,
 		FileView:    fv,
@@ -333,6 +341,55 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		var cmd tea.Cmd
 		m.NewItemInput, cmd = m.NewItemInput.Update(msg)
+		return m, cmd
+	}
+
+	if m.RenamingFile {
+		switch msg := msg.(type) {
+		case tea.KeyMsg:
+			if msg.String() == "esc" {
+				m.RenamingFile = false
+				m.RenameInput.Blur()
+				return m, nil
+			}
+			if msg.String() == "enter" {
+				m.RenamingFile = false
+				m.RenameInput.Blur()
+				newName := m.RenameInput.Value()
+				if newName != "" && m.State == StateAllFiles {
+					if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+						if !strings.HasSuffix(newName, ".vhd") {
+							newName += ".vhd"
+						}
+						newPath := filepath.Join(filepath.Dir(i.path), newName)
+						os.Rename(i.path, newPath)
+						
+						// Update config
+						if role, exists := m.Config.Files[i.title]; exists {
+							delete(m.Config.Files, i.title)
+							m.Config.Files[newName] = role
+						}
+						if m.Config.TopSource == i.path {
+							m.Config.TopSource = newPath
+						}
+						if m.Config.TopTestbench == i.path {
+							m.Config.TopTestbench = newPath
+						}
+						SaveConfig(m.Config)
+						
+						m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
+						if fi, ok2 := m.AllFilesList.SelectedItem().(fileItem); ok2 {
+							m.FileView.SetContent(readFileContent(fi.path))
+						} else {
+							m.FileView.SetContent("")
+						}
+					}
+				}
+				return m, nil
+			}
+		}
+		var cmd tea.Cmd
+		m.RenameInput, cmd = m.RenameInput.Update(msg)
 		return m, cmd
 	}
 
@@ -517,14 +574,24 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if _, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
 					m.ConfirmingDelete = true
 				}
+			case "r":
+				if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
+					m.RenamingFile = true
+					m.RenameInput.SetValue(i.title)
+					m.RenameInput.Focus()
+				}
 			case "t":
 				if i, ok := m.AllFilesList.SelectedItem().(fileItem); ok {
 					switch i.role {
-					case "source": i.role = "testbench"
-					case "testbench": i.role = "disabled"
-					case "disabled": i.role = "source"
+					case "source":
+						m.Config.Files[i.title] = "testbench"
+					case "testbench":
+						m.Config.Files[i.title] = "package"
+					case "package":
+						m.Config.Files[i.title] = "disabled"
+					case "disabled":
+						m.Config.Files[i.title] = "source"
 					}
-					m.Config.Files[i.title] = i.role
 					SaveConfig(m.Config)
 					m.AllFilesList.SetItems(getFlatVHDLFiles(".", m.Config))
 				}
