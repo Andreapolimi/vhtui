@@ -1,6 +1,6 @@
 # VHTUI
 
-VHTUI (VHDL Terminal User Interface) is a powerful, minimalist, "caveman-friendly" terminal application for managing, navigating, and executing VHDL projects. Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea), it allows you to stay in the terminal while rapidly bootstrapping new VHDL modules, assigning component roles, resolving dependencies, and automatically executing simulations.
+VHTUI (VHDL Terminal User Interface) is a powerful, minimalist, terminal application for managing, navigating, and executing VHDL projects. Built with [Bubble Tea](https://github.com/charmbracelet/bubbletea), it allows you to stay in the terminal while rapidly bootstrapping new VHDL modules, assigning component roles, resolving dependencies, and automatically executing simulations.
 
 ## Features
 
